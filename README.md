@@ -107,6 +107,19 @@ still reserve enough space for the extraction fallback. Job stderr includes
 `CLUSTERLINK_TIMING` records for bundle unpacking, container startup, and payload
 execution; native Condor logs report file transfer separately.
 
+When the remote pool vacates or removes a job, HTCondor sends SIGTERM to the job
+wrapper. Clusterlink passes it on to the payload inside the container and waits
+for the payload to exit, up to the remote pool's kill timeout, after which
+HTCondor kills it. A payload can save its state when it gets SIGTERM. To have that state
+come back after a vacate, set `when_to_transfer_output = ON_EXIT_OR_EVICT` and
+list the state files in `transfer_output_files`; the routed remote job keeps this
+setting, spools those files when vacated, and returns them to the sandbox, along
+with the normal inputs, when it restarts. Without it, a vacated job restarts from
+its inputs. Missing declared outputs are still created empty on a nonzero exit,
+so a payload should treat an empty state file as absent. Hard kills and node
+failures give the payload no chance to save. Only SIGTERM is forwarded; a custom
+`kill_sig` is not carried to the remote job.
+
 For Pegasus, select a vanilla Condor site with CondorIO. The PyCBC site adaptation
 and completed example are documented in [the PyCBC guide](integration/pycbc/README.md).
 Select that site for child workflows too, and generate a fresh workflow plan;

@@ -55,6 +55,34 @@ class HookTests(unittest.TestCase):
             self.assertEqual(remote.call_count, 1)
             self.assertIn('bin/search', Path(out['Cmd']).read_text())
 
+    def test_eviction_output_transfer_reaches_remote_condor(self):
+        # BLAHP hardcodes on_exit; the job's ON_EXIT_OR_EVICT must follow it,
+        # and a native BatchExtraSubmitArgs override must still come last.
+        for when, expected in [('ON_EXIT_OR_EVICT', True), ('on_exit_or_evict', True),
+                               ('ON_EXIT', False), (None, False)]:
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = root / 'env'
+                (env / 'bin').mkdir(parents=True)
+                exe = root / 'job.sh'
+                exe.write_text('#!/bin/sh\n')
+                exe.chmod(0o700)
+                (root / 'environment.json').write_text(json.dumps({'prefix': str(env), 'backend': 'sif'}))
+                artifact = root / 'bundle.tar'
+                artifact.write_bytes(b'test archive')
+                fields = {'Cmd': str(exe), 'Iwd': str(root), 'GlobalJobId': 'test#2.0',
+                          'TransferOutput': 'job.results.tar',
+                          'BatchExtraSubmitArgs': '+UserChosenAttribute = "last"'}
+                if when:
+                    fields['WhenToTransferOutput'] = when
+                with patch('clusterlink.hooks.prepared_image', return_value=(artifact, hashlib.sha256(b'test archive').hexdigest(), 2048)), patch(
+                        'clusterlink.hooks.remote_call', return_value={'cached': True}):
+                    out = prepare(classad2.ClassAd(fields), {'scheduler': 'condor'}, root)
+                extra = out['ClusterlinkRemoteSubmitArgs']
+                self.assertEqual('when_to_transfer_output = ON_EXIT_OR_EVICT\n' in extra, expected)
+                self.assertTrue(extra.endswith('+UserChosenAttribute = "last"\n'))
+                self.assertEqual(out['TransferOutput'], 'job.results.tar')
+
     def test_multiline_values_survive_line_oriented_hook_reader(self):
         original = classad2.ClassAd({'ClusterlinkRemoteSubmitArgs':
             'request_disk = 1024 KB\nrequirements = (OpSys == "LINUX")\n'})

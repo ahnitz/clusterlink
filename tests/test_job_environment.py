@@ -46,7 +46,7 @@ exec /bin/bash "$script" "$@"
                     for name,data,mode in [('environment.sif',b'image',0o600),('apptainer-runtime/bin/apptainer',fake,0o700),('apptainer-runtime/x/etc/apptainer/apptainer.conf',b'mount devpts = yes\n',0o600)]:
                         member=tarfile.TarInfo(name);member.size=len(data);member.mode=mode
                         tar.addfile(member,io.BytesIO(data))
-                command='printf "%s\\n" "$OMP_NUM_THREADS" "$MKL_NUM_THREADS" "$OPENBLAS_NUM_THREADS" "$NUMEXPR_NUM_THREADS" "$VECLIB_MAXIMUM_THREADS" > observed; printf "%s" "${TEXT-}" > text'
+                command='bash -c \'printf "%s\\n" "$OMP_NUM_THREADS" "$MKL_NUM_THREADS" "$OPENBLAS_NUM_THREADS" "$NUMEXPR_NUM_THREADS" "$VECLIB_MAXIMUM_THREADS" > observed; printf "%s" "${TEXT-}" > text\''
                 script=launcher(command, str(artifact), cpus=cpus, environment=explicit)
                 clean={k:v for k,v in os.environ.items() if not k.startswith(('APPTAINERENV_', 'SINGULARITYENV_')) and k not in ('OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS','NUMEXPR_NUM_THREADS','VECLIB_MAXIMUM_THREADS')}
                 result=subprocess.run(['bash'],input=script,cwd=root,env=clean,text=True,capture_output=True)

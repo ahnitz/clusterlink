@@ -116,7 +116,38 @@ def executable_command(value, prefix=None):
     return './' + shlex.quote(path.name), path
 
 
+# HTCondor vacates or removes a job by sending SIGTERM (its kill signal) to the
+# job's top process only, then SIGKILL once the kill timeout expires. A
+# foreground child never sees that TERM: Bash defers traps until the child
+# exits, and an untrapped TERM ends the wrapper at once, after which the
+# container's PID namespace takes the payload down with SIGKILL. Both wrappers
+# therefore start their child in the background, pass TERM on to it, and keep
+# waiting for its real exit status. The child gets the job's stdin and default
+# INT/QUIT handling, as it would in the foreground.
+def forward_term(indent=''):
+    return (f'{indent}child=""; interrupted=0; terminated=0\n'
+            f'{indent}forward() {{ terminated=1; interrupted=1; '
+            '[ -z "$child" ] || kill -TERM "$child" 2>/dev/null || true; }\n'
+            f'{indent}trap forward TERM\n')
+
+
+def start_and_wait(simple_command, indent=''):
+    """Run one simple command as the signalled child; leave its exit in $status."""
+    # exec keeps the command itself as $child. Compound shell text would leave
+    # a subshell there instead, which TERM would kill without reaching the payload.
+    return (f'{indent}( trap - INT QUIT TERM; exec {simple_command} ) <&0 &\n'
+            f'{indent}child=$!\n'
+            f'{indent}[ "$terminated" = 0 ] || kill -TERM "$child" 2>/dev/null || true\n'
+            f'{indent}while :; do\n'
+            f'{indent}  interrupted=0; status=0; wait "$child" || status=$?\n'
+            # A trapped TERM interrupts wait; wait again for the real exit status.
+            f'{indent}  [ "$interrupted" = 1 ] || break\n'
+            f'{indent}done\n'
+            f'{indent}child=""\n')
+
+
 def launcher(command, archive='environment.tar.gz', source_prefix=None, staged_script=None, outputs=(), *, cpus=1, environment=None):
+    """Job wrapper for the SIF; command is one simple command, as executable_command returns."""
     # A failed application may never create its declared outputs. Return its
     # stderr and nonzero exit instead of losing diagnostics to a transfer hold.
     safe_outputs = [str(p) for value in outputs if value
@@ -201,15 +232,20 @@ def launcher(command, archive='environment.tar.gz', source_prefix=None, staged_s
         'export PATH="$CLUSTERLINK_ENV/bin:$PATH:/opt/clusterlink/bin"\n'
         '[ ! -d /opt/clusterlink/pegasus/bin ] || export PATH="/opt/clusterlink/pegasus/bin:$PATH"\n'
         'unset PYTHONHOME PYTHONPATH\nexport PYTHONNOUSERSITE=1\n'
-        + remap + command + ' "$@"\nCLUSTERLINK_INNER\n'
+        + remap + forward_term()
+        + start_and_wait(command + ' "$@"') + 'exit "$status"\nCLUSTERLINK_INNER\n'
+        + forward_term('  ') +
         '  run_container() {\n'
-        '    ./.clusterlink-env/apptainer-runtime/bin/apptainer exec "$@" --userns --cleanenv --no-eval --containall '
-        '--bind "$PWD:/work" --pwd /work .clusterlink-env/environment.sif /bin/bash /work/.clusterlink-env/run.sh "${payload_args[@]}"\n'
+        + start_and_wait('./.clusterlink-env/apptainer-runtime/bin/apptainer exec "$@" --userns --cleanenv --no-eval --containall '
+                         '--bind "$PWD:/work" --pwd /work .clusterlink-env/environment.sif /bin/bash /work/.clusterlink-env/run.sh "${payload_args[@]}"',
+                         '    ') +
+        '    return "$status"\n'
         '  }\n'
         '  payload_args=("$@")\n'
         '  timing container_start\n'
         '  result=0; run_container || result=$?\n'
-        '  if [ "$result" -ne 0 ] && [ ! -e .clusterlink-env/payload-started ]; then\n'
+        # A vacated job must not start a second container after its payload stopped.
+        '  if [ "$result" -ne 0 ] && [ "$terminated" = 0 ] && [ ! -e .clusterlink-env/payload-started ]; then\n'
         '    echo "Clusterlink: container setup failed before payload; retrying with SIF extraction" >&2\n'
         '    timing extraction_fallback\n'
         '    result=0; run_container --unsquash || result=$?\n'

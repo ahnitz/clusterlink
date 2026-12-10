@@ -171,6 +171,12 @@ def prepare(ad, site, state, site_name=None):
         if output_settings:
             extra += output_settings
             ad['TransferOutput'] = ','.join(Path(p).name for p in outputs.split(',') if p)
+        # BLAHP writes when_to_transfer_output = on_exit into every remote
+        # submit file; these lines follow it. Keep the job's eviction choice so a
+        # vacated remote job spools its outputs and gets them back on restart.
+        when = ad.eval('WhenToTransferOutput') if 'WhenToTransferOutput' in ad else None
+        if isinstance(when, str) and when.upper() == 'ON_EXIT_OR_EVICT':
+            extra += 'when_to_transfer_output = ON_EXIT_OR_EVICT\n'
         requirement = remote_settings.expression(ad, 'REMOTE_Requirements') if 'REMOTE_Requirements' in ad else str(ad.lookup('Requirements')) if 'Requirements' in ad else 'True'
         if site.get('requirements'):
             requirement = '(' + requirement + ') && (' + site['requirements'] + ')'

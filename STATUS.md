@@ -1,5 +1,28 @@
 # Clusterlink acceptance status
 
+## Vacated jobs keep their state (branch `evict-resume`, unreleased)
+
+Before this change a job vacated on the remote pool restarted from its inputs,
+even when it saved its state on SIGTERM and asked for `ON_EXIT_OR_EVICT`. BLAHP
+writes `when_to_transfer_output = on_exit` into every remote submit file, and the
+wrappers ran their child in the foreground, so HTCondor's TERM ended `launch.sh`
+and the container's PID namespace then killed the payload with SIGKILL. The hook
+now appends the job's `ON_EXIT_OR_EVICT` after BLAHP's line, and both `launch.sh`
+and the in-container `run.sh` start their child in the background, forward TERM,
+and wait for its real exit status.
+
+Validation: 84 unit tests pass. The new launcher tests (TERM reaches a payload that
+saves before exiting, with its stdin and default INT/QUIT handling, and a TERM
+during container setup does not trigger the extraction fallback) and the hook test
+fail against `f2755e2`. With the real private Apptainer 1.5.4 and a SIF built on
+the workstation, a vacated payload saved within 0.03 s of TERM, left no processes,
+and restored its state on the next start. On SU's HTCondor 9.7 pool, a job submitted
+with `ON_EXIT_OR_EVICT` through a fresh project was vacated with `condor_vacate_job`
+after 12 steps. The remote job recorded `SpooledOutputFiles`, restarted
+(`NumJobStarts = 2`) and continued from step 12 to completion; the returned output
+carried both runs' log. Jobs without explicit `transfer_output_files` are untested.
+Hard kills and node failures are out of scope: nothing is saved or spooled.
+
 ## Automated CI integration
 
 The repository now runs installed-wheel regression tests and real HTCondor
